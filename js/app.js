@@ -33,22 +33,30 @@ function startDemo(){
 function notice(text){const box=$("#toast");box.textContent=text;clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.textContent="",2800);}
 function monthKey(ms){const d=new Date(ms);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;}
 function studentProfile(id){
- const d=data(),s=d.students.find(x=>x.id===id);if(!s)return;
- const g=d.groups.find(x=>x.id===s.groupId), panel=$("#profile");
- const payments=d.payments.filter(x=>x.studentId===id).slice().reverse();
- const absences=d.absences.filter(x=>x.studentId===id).slice().reverse();
- const records=Object.values(d.sessions||{}).filter(q=>q.states[id]).sort((a,b)=>b.date.localeCompare(a.date));
- const day=ms=>new Date(ms).toLocaleDateString("ar-DZ");
- panel.hidden=false;panel.innerHTML=`<div class="control-row"><h3 id="profile-heading" tabindex="-1">${esc(s.name)}</h3><button class="secondary" id="closeProfile">إغلاق الملف</button></div>
- <p>${esc(g?.name||"بلا فوج")} · المدفوع هذا الشهر: ${fmt(studentPaid(d,id))}</p>
- <div class="grid"><div><h4>سجل الدفعات</h4>${payments.length?`<ul>${payments.map(x=>`<li>${day(x.at)} · ${fmt(x.amount)}</li>`).join("")}</ul>`:`<p>لا توجد دفعات.</p>`}</div>
- <div><h4>سجل الغياب</h4>${absences.length?`<ul>${absences.map(x=>`<li>${day(x.at)}</li>`).join("")}</ul>`:`<p>لا يوجد غياب فردي مسجّل.</p>`}</div>
- <div><h4>نداء الحصص</h4>${records.length?`<ul>${records.map(x=>`<li>${esc(x.date)} · ${x.states[id]==="present"?"حاضر":"غائب"}</li>`).join("")}</ul>`:"<p>لا يوجد نداء مسجل.</p>"}</div></div>`;
- $("#closeProfile").onclick=()=>{panel.hidden=true;$("#q")?.focus();};$("#profile-heading").focus();panel.scrollIntoView({block:"nearest"});
+ const d=data(),entry=d.students.find(x=>x.id===id);if(!entry)return;
+ const roster=FawjnaDaily.related(d,entry),ids=new Set(roster.map(s=>s.id)), canEdit=!readOnly(me());
+ const panel=$("#profile"), available=d.groups.filter(g=>!roster.some(s=>s.groupId===g.id));
+ const groupName=id=>d.groups.find(g=>g.id===id)?.name||"—";
+ const day=ms=>new Date(ms).toLocaleDateString("ar-DZ"), label=id=>esc(groupName(roster.find(s=>s.id===id)?.groupId));
+ const payments=d.payments.filter(x=>ids.has(x.studentId)).slice().reverse();
+ const absences=d.absences.filter(x=>ids.has(x.studentId)).slice().reverse();
+ const records=Object.values(d.sessions||{}).flatMap(q=>Object.entries(q.states).filter(([id])=>ids.has(id)).map(([id,state])=>({...q,id,state}))).sort((a,b)=>b.date.localeCompare(a.date));
+ panel.hidden=false;panel.innerHTML=`<div class="control-row"><h3 id="profile-heading" tabindex="-1">${esc(entry.name)}</h3><button class="secondary" id="closeProfile">إغلاق الملف</button></div>
+ <div class="grid">${roster.map(s=>`<div class="stat">${esc(groupName(s.groupId))}${s.waiting?" · في الانتظار":""}<b>${fmt(studentPaid(d,s.id))}</b><span>دفعات هذا الشهر</span></div>`).join("")}</div>
+ ${canEdit&&available.length?`<form id="linkGroup" class="control-row" style="margin:12px 0"><label for="linkGroupId">أضف نفس التلميذ لفوج آخر</label><select id="linkGroupId" name="group">${available.map(g=>`<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}</select><button>ربط الفوج</button></form>`:""}
+ <div class="grid"><div><h4>سجل الدفعات</h4>${payments.length?`<ul>${payments.map(x=>`<li>${day(x.at)} · ${label(x.studentId)} · ${x.reverses?"تصحيح ":""}${fmt(FawjnaBooks.payment(x))}</li>`).join("")}</ul>`:`<p>لا توجد دفعات.</p>`}</div>
+ <div><h4>سجل الغياب</h4>${absences.length?`<ul>${absences.map(x=>`<li>${day(x.at)} · ${label(x.studentId)}</li>`).join("")}</ul>`:`<p>لا يوجد غياب فردي مسجّل.</p>`}</div>
+ <div><h4>نداء الحصص</h4>${records.length?`<ul>${records.map(x=>`<li>${esc(x.date)} · ${label(x.id)} · ${x.state==="present"?"حاضر":"غائب"}</li>`).join("")}</ul>`:"<p>لا يوجد نداء مسجل.</p>"}</div></div>`;
+ $("#closeProfile").onclick=()=>{panel.hidden=true;$("#q")?.focus();};
+ if($("#linkGroup"))$("#linkGroup").onsubmit=e=>{e.preventDefault();if(readOnly(me()))return;const g=d.groups.find(g=>g.id===$("#linkGroupId").value);const row=FawjnaDaily.add(d,g,entry.name,uid,entry);if(!row)return;save();viewDashboard("students");studentProfile(entry.id);notice(row.waiting?"رُبط بملفه وأُضيف إلى الانتظار":"أُضيف الفوج لنفس ملف التلميذ");};
+ $("#profile-heading").focus();panel.scrollIntoView({block:"nearest"});
 }
+let attendanceGroup="";
+function openAttendance(group){attendanceGroup=group;viewDashboard("absences");}
 function dashboardToday(d){
- const g=d.groups[0];return `<div class="grid">
- <section class="card"><span class="step">أفواجك</span><h3>${g?esc(g.name):"ابدأ بفوجك الأول"}</h3><p>${g?esc(g.schedule||"ما زال ما تحددش التوقيت"):"أضف اسم الفوج والسعر والتوقيت."}</p><button style="margin-top:12px" onclick="viewDashboard('groups')">${g?"فتح الأفواج":"إضافة فوج"}</button></section>
+ const agenda=FawjnaDaily.agenda(d);
+ return `<div class="grid">
+ <section class="card"><span class="step">الجدول</span><h3>حصص اليوم</h3>${agenda.length?agenda.map(({g,slot})=>`<div class="control-row attendance-row"><div><strong>${esc(g.name)}</strong><p>${esc(slot)}</p></div><button class="agenda-start" data-group="${esc(g.id)}">افتح النداء</button></div>`).join(""):`<p>ما كاين حتى حصة مطابقة ليومك في الجدول. اكتب اليوم والتوقيت مثل «السبت 16:00» في اسم توقيت الفوج.</p><button class="secondary" style="margin-top:12px" onclick="viewDashboard('groups')">فتح الأفواج</button>`}</section>
  <section class="card"><span class="step">المتابعة اليومية</span><h3>سجّل الغياب أو الدفعة</h3><div class="actions"><button onclick="viewDashboard('absences')">سجّل الحضور</button><button class="secondary" onclick="viewDashboard('payments')">سجّل دفعة</button></div></section></div>`;
 }
 function renderNav(){const t=me();$("#nav").innerHTML=demo?'<button class="secondary" onclick="logout()">خروج من الديمو</button>':t?'<span class="who">'+esc(t.firstName)+'</span> <button class="secondary" onclick="logout()">خروج</button>':'<button class="ghost" onclick="viewLogin()">دخول</button> <button onclick="startDemo()">جرّب الآن</button>';}
@@ -125,16 +133,16 @@ async function logout(){
  session=null;store.set("session",null);viewHome();
 }
 
-function studentPaid(d, sid){ return d.payments.filter(p => p.studentId === sid && (p.period||monthKey(p.at))===monthKey(Date.now())).reduce((s,p)=>s+Number(p.amount),0); }
+function studentPaid(d, sid){ return d.payments.filter(p => p.studentId === sid && (p.period||monthKey(p.at))===monthKey(Date.now())).reduce((s,p)=>s+FawjnaBooks.payment(p),0); }
 function viewDashboard(tab){
   const t = me(); if (!t) return viewHome();
   renderNav();
   const d = data(), ro = readOnly(t);
   const B=FawjnaBooks,m=B.month(Date.now()),ledger=B.ledger(d,m);
   const expected = ledger.charge;
-  const collected = d.payments.filter(p=>B.month(p.at)===m).reduce((s,p)=>s+B.cash(p.amount),0);
-  const tabs = [["today","اليوم"],["groups","الأفواج"],["students","التلاميذ"],["payments","الدفعات"],["absences","الغياب"],["finance","دفتر الشهر"],["account","حسابي"]];
-  let body = tab==="today" ? dashboardToday(d) : tab==="finance" ? financialPanel(d,ro) : "";
+  const collected = d.payments.filter(p=>B.month(p.at)===m).reduce((s,p)=>s+B.payment(p),0);
+  const tabs = [["today","اليوم"],["groups","الأفواج"],["students","التلاميذ"],["payments","الدفعات"],["absences","الغياب"],["finance","دفتر الشهر"],["account","حسابي"]];if(!demo&&CFG.serverMode&&CFG.billingReview&&t.billingOwner)tabs.push(["owner","لوحة المالك"]);
+  let body = tab==="today" ? dashboardToday(d) : tab==="finance" ? financialPanel(d,ro) : tab==="owner"?'<section class="card" id="ownerQueue"><h3>طلبات التفعيل</h3><p>جارٍ التحميل…</p></section>':"";
   if (tab === "groups") body = `
     ${ro?"":`<form id="gf" class="card"><h3>فوج جديد</h3>
       <label>اسم الفوج</label><input name="name" required placeholder="فوج السبت — 4 متوسط">
@@ -158,25 +166,28 @@ function viewDashboard(tab){
       ${demo?"":`<label>هاتف الولي (اختياري)</label><input name="parentPhone" type="tel" placeholder="0550123456">`}
       <label for="studentFamily">رمز العائلة (اختياري، بعد التأكد أنهم إخوة)</label><input id="studentFamily" name="family" maxlength="60">
       <button>إضافة التلميذ</button></form>`}
+    ${!ro&&d.groups.length?bulkPanel(d):""}
     <input id="q" aria-label="ابحث باسم التلميذ" type="search" placeholder="ابحث عن تلميذ…" oninput="filterStudents(this.value)" style="margin-top:16px">
     <table><tr><th>التلميذ</th><th>الفوج</th><th>المستحق</th><th>المدفوع</th><th>الحالة</th></tr>
-    ${d.students.map(st=>{ const g=d.groups.find(g=>g.id===st.groupId); const fee=B.due(d,st,m); const paid=studentPaid(d,st.id);
-      const cls = paid>=fee&&fee>0?"paid":paid>0?"partial":"unpaid";
-      const lbl = st.waiting?"في الانتظار":cls==="paid"?"خلّص":cls==="partial"?"جزئي":"مازال";
-      return `<tr class="srow"><td><button type="button" class="link profile-link" data-id="${esc(st.id)}">${esc(st.name)}</button></td><td>${esc(g?.name||"")}</td><td>${fmt(fee)}</td><td>${fmt(paid)}</td><td><span class="badge ${cls}">${lbl}</span></td></tr>`;}).join("")}
+    ${d.students.filter((s,i,all)=>all.findIndex(x=>FawjnaDaily.personId(x)===FawjnaDaily.personId(s))===i).map(st=>{
+      const memberships=FawjnaDaily.related(d,st),fee=memberships.reduce((n,s)=>n+B.due(d,s,m),0),paid=memberships.reduce((n,s)=>n+studentPaid(d,s.id),0);
+      const cls=paid>=fee&&fee>0?"paid":paid>0?"partial":"unpaid",label=memberships.every(s=>s.waiting)?"في الانتظار":cls==="paid"?"خلّص":cls==="partial"?"جزئي":"مازال";
+      return `<tr class="srow"><td><button type="button" class="link profile-link" data-id="${esc(st.id)}">${esc(st.name)}</button></td><td>${memberships.map(s=>esc(d.groups.find(g=>g.id===s.groupId)?.name||"—")).join(" · ")}</td><td>${fmt(fee)}</td><td>${fmt(paid)}</td><td><span class="badge ${cls}">${label}</span></td></tr>`;}).join("")}
     </table><section id="profile" hidden class="card detail" aria-labelledby="profile-heading"></section>`;
   if (tab === "payments") body = `
     ${ro?"":!d.students.some(s=>!s.waiting&&!s.inactive)?`<p class="empty">أضف تلميذًا نشطًا قبل تسجيل دفعة.</p>`:`<form id="pf" class="card"><h3>تسجيل دفعة</h3>
-      <label>التلميذ</label><select name="studentId">${d.students.filter(s=>!s.waiting&&!s.inactive).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
+      <label>التلميذ</label><select name="studentId">${d.students.filter(s=>!s.waiting&&!s.inactive).map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(d.groups.find(g=>g.id===s.groupId)?.name||"")}</option>`).join("")}</select>
       <label for="paymentPeriod">تُحسب على</label><select id="paymentPeriod" name="period"><option value="${m}">الشهر الحالي</option>${B.otherPeriods(d,m).map(q=>`<option value="${esc(q)}">متأخرات ${esc(q)}</option>`).join("")}</select>
       <label>المبلغ (دج)</label><input name="amount" type="number" min="1" max="100000000" required>
       <button>تسجيل</button></form>`}
-    <table style="margin-top:16px"><tr><th>التاريخ</th><th>التلميذ</th><th>المبلغ</th></tr>
-    ${[...d.payments].reverse().map(p=>`<tr><td>${new Date(p.at).toLocaleDateString("fr-DZ")}</td>
-      <td>${esc(d.students.find(s=>s.id===p.studentId)?.name||"")}</td><td>${fmt(p.amount)}</td></tr>`).join("")}</table>`;
+    <table style="margin-top:16px"><tr><th>التاريخ</th><th>التلميذ</th><th>المبلغ</th><th>الإجراء</th></tr>
+    ${[...d.payments].reverse().map(p=>{const cancelled=d.payments.some(x=>x.reverses===p.id);return `<tr><td>${new Date(p.at).toLocaleDateString("fr-DZ")}</td>
+      <td>${esc(d.students.find(s=>s.id===p.studentId)?.name||"")}</td><td>${fmt(B.payment(p))}${p.reverses?" · تصحيح":cancelled?" · أُلغيت":""}</td><td>
+      ${!p.reverses&&!cancelled?`<button class="link receipt-btn" data-id="${esc(p.id)}">وصل الدفع</button>`:""}
+      ${!ro&&B.cancellable(d,p)?`<button class="link correct-btn" style="margin-inline-start:10px" data-id="${esc(p.id)}">تصحيح</button>`:""}</td></tr>`;}).join("")}</table><section id="paymentDetail" class="card detail" hidden></section>`;
   if (tab === "absences") body = attendancePanel(d,ro) + `
     ${ro?"":!d.students.some(s=>!s.waiting&&!s.inactive)?`<p class="empty">أضف تلميذًا نشطًا قبل تسجيل غياب.</p>`:`<form id="af" class="card"><h3>تسجيل غياب</h3>
-      <label>التلميذ</label><select name="studentId">${d.students.filter(s=>!s.waiting&&!s.inactive).map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
+      <label>التلميذ</label><select name="studentId">${d.students.filter(s=>!s.waiting&&!s.inactive).map(s=>`<option value="${esc(s.id)}">${esc(s.name)} · ${esc(d.groups.find(g=>g.id===s.groupId)?.name||"")}</option>`).join("")}</select>
       <button>${demo?"تسجيل غياب تجريبي":"تسجيل الغياب وفتح رسالة واتساب"}</button></form>`}
     <table style="margin-top:16px"><tr><th>التاريخ</th><th>التلميذ</th></tr>
     ${[...d.absences].reverse().map(a=>`<tr><td>${new Date(a.at).toLocaleString("fr-DZ")}</td>
@@ -188,7 +199,7 @@ function viewDashboard(tab){
     <p>الاشتراك: ${fmt(CFG.pricing.monthlyDZD)}/شهر أو ${fmt(CFG.pricing.yearlyDZD)}/سنة عبر ${esc(CFG.payment.method)}${CFG.payment.rip ? " — RIP: " + esc(CFG.payment.rip) : ""}، ${CFG.serverMode&&CFG.billingReview?"ابعث رقم العملية للمراجعة.":"الدفع غير متاح في هذه النسخة."}</p>
     <button class="secondary" onclick="exportCSV()">تصدير التلاميذ CSV</button></div>
     ${CFG.serverMode?`<section class="card" style="margin-top:12px"><h3>خيارات الحساب</h3><label><input id="marketingSetting" type="checkbox" ${t.marketingConsent?"checked":""}> أقبل عروض فوجنا (اختياري)</label>
-    ${CFG.billingReview?`<p>${t.proof&&!t.proof.reviewed?"التحويل قيد التحقق":"أرسل رقم عملية تحويل مؤكدة فقط."}</p><form id="proofForm"><label for="proofPlan">الباقة</label><select id="proofPlan" name="plan"><option value="month">شهرية</option><option value="year">سنوية</option></select><label for="proofRef">رقم العملية</label><input id="proofRef" name="reference" required minlength="6" maxlength="48"><button>إرسال للتحقق</button></form>`:""}</section>`:""}`;
+    ${CFG.billingReview?`<p>${t.proof&&!t.proof.reviewed?"التحويل قيد التحقق":t.proof?.decision==="rejected"?"التحويل مرفوض: "+esc(t.proof.reason):t.proof?.decision==="approved"?"تم قبول آخر تحويل":"أرسل رقم عملية تحويل مؤكدة فقط."}</p><form id="proofForm"><label for="proofPlan">الباقة</label><select id="proofPlan" name="plan"><option value="month">شهرية</option><option value="year">سنوية</option></select><label for="proofRef">رقم العملية</label><input id="proofRef" name="reference" required minlength="6" maxlength="48"><button>إرسال للتحقق</button></form>`:""}</section>`:""}`;
   $("#app").innerHTML = `
     ${demo?`<div class="notice demo-label"><strong>أنت في فوج وهمي</strong>التغييرات مؤقتة، لا تُحفظ ولا تُرسل.</div>`:""}
     <header class="page-head"><p class="step">مكتب الأستاذ</p><h1>${tabs.find(x=>x[0]===tab)?.[1]||"اليوم"}</h1><p>${new Date().toLocaleDateString("ar-DZ",{weekday:"long",month:"long",day:"numeric"})}</p></header>
@@ -197,7 +208,7 @@ function viewDashboard(tab){
       <div class="stat">مستحقات الشهر التقديرية<b>${fmt(expected)}</b></div>
       <div class="stat">المقبوض هذا الشهر<b>${fmt(collected)}</b></div>
       <div class="stat">متبقّي الشهر تقديريًا<b>${fmt(ledger.balance)}</b></div>
-      <div class="stat">التلاميذ<b>${d.students.length}</b></div>
+      <div class="stat">التلاميذ<b>${new Set(d.students.map(FawjnaDaily.personId)).size}</b></div>
     </div>
     <div class="tabs">${tabs.map(([k,l])=>`<button class="${k===tab?"active":""}" onclick="viewDashboard('${k}')">${l}</button>`).join("")}</div>
     ${body}`;
@@ -223,11 +234,12 @@ function viewDashboard(tab){
     save();viewDashboard("groups");notice(s.name+" انتقل من الانتظار إلى المسجّلين");
   });
   bind("#sf", fd => { const g=d.groups.find(x=>x.id===fd.get("groupId")),name=fd.get("name").trim();if(!g||!name)return;
-    const waiting=!B.room(d,g);d.students.push({id:uid(),name,groupId:g.id,parentPhone:fd.get("parentPhone"),family:fd.get("family").trim(),waiting,joinedAt:Date.now()}); save(); viewDashboard("students"); notice(waiting?"الفوج ممتلئ، أضيف التلميذ إلى الانتظار":"تمت إضافة التلميذ"); });
+    const row=FawjnaDaily.add(d,g,name,uid);if(!row)return;row.parentPhone=fd.get("parentPhone")||"";row.family=fd.get("family").trim();save(); viewDashboard("students"); notice(row.waiting?"الفوج ممتلئ، أضيف التلميذ إلى الانتظار":"تمت إضافة التلميذ"); });
   bind("#pf", fd => { const studentId=fd.get("studentId"),amount=B.cash(fd.get("amount"));if(!amount||!d.students.some(s=>s.id===studentId&&!s.waiting&&!s.inactive))return;
     const period=fd.get("period"),report=B.closed(d,period);
     if(period!==m){const line=report?.students.find(s=>s.id===studentId);if(!line||amount>B.outstanding(d,report,line))return notice("راجع المبلغ المتبقي لهذا التلميذ في الشهر المختار");}
-    d.payments.push({id:uid(),studentId,amount,period,at:Date.now()}); save(); viewDashboard("payments"); notice("تم تسجيل الدفعة"); });
+    const currentBalance=report?B.outstanding(d,report,report.students.find(s=>s.id===studentId)):ledger.students.find(s=>s.id===studentId)?.balance||0;
+    d.payments.push({id:uid(),studentId,amount,period,balanceAfter:Math.max(0,currentBalance-amount),at:Math.max(Date.now(),(report?.closedAt||0)+1)}); save(); viewDashboard("payments"); notice("تم تسجيل الدفعة");showReceipt(d,d.payments.at(-1)); });
   bind("#af", fd => {
     const st = d.students.find(s=>s.id===fd.get("studentId"));
     if(!st)return;
@@ -242,10 +254,14 @@ function viewDashboard(tab){
     viewDashboard("absences"); notice(demo?"سُجّل غياب وهمي، لم تُرسل رسالة":invalidPhone?"سُجّل الغياب. رقم الولي غير صالح.":"سُجّل الغياب");
   });
   wireWorkflows(tab,d,ro);
+  $("#app").querySelectorAll(".agenda-start").forEach(btn=>btn.onclick=()=>openAttendance(btn.dataset.group));
+  if(tab==="students"&&!ro)wireBulk(d);
+  if(tab==="payments")wireReceipts(d,ro);
+  if(tab==="owner"&&!demo&&CFG.serverMode&&CFG.billingReview&&t.billingOwner)ownerQueue();
   if($("#marketingSetting"))$("#marketingSetting").onchange=async e=>{const x=e.currentTarget;const was=t.marketingConsent;x.disabled=true;try{await api("preferences","POST",{marketing:x.checked});t.marketingConsent=x.checked;notice("تم حفظ تفضيل التسويق");}catch(err){x.checked=was;notice(err.message);}finally{x.disabled=false;}};
   if($("#proofForm"))$("#proofForm").onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.currentTarget);try{await api("proof","POST",{plan:fd.get("plan"),reference:fd.get("reference")});t.proof={plan:fd.get("plan"),reviewed:null};viewDashboard("account");notice("تم إرسال رقم العملية للتحقق");}catch(err){notice(err.message);}};
 }
-function filterStudents(q){ document.querySelectorAll(".srow").forEach(r => r.style.display = r.textContent.includes(q) ? "" : "none"); }
+function filterStudents(q){ document.querySelectorAll(".srow").forEach(r => r.style.display = FawjnaDaily.norm(r.textContent).includes(FawjnaDaily.norm(q)) ? "" : "none"); }
 function downloadCSV(name, rows){
   const csvCell=v=>{let t=String(v??"");if(typeof v==="string"&&/^[\s\u0000-\u001f]*[=+@-]|^[\t\r\n]/.test(t))t="'"+t;return '"'+t.replace(/"/g,'""')+'"';};
   const csv = "﻿" + rows.map(r => r.map(csvCell).join(",")).join("\n");

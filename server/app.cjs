@@ -11,6 +11,8 @@ db.exec(`PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,salt TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,until_ms INTEGER NOT NULL DEFAULT 0,marketing INTEGER NOT NULL DEFAULT 0,profile TEXT NOT NULL DEFAULT '{}',workspace TEXT NOT NULL,rev INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id),expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS proofs(id TEXT PRIMARY KEY,account TEXT NOT NULL REFERENCES accounts(id),reference TEXT UNIQUE NOT NULL,plan TEXT NOT NULL,created INTEGER NOT NULL,reviewed INTEGER);
+CREATE TABLE IF NOT EXISTS billing_owners(account TEXT PRIMARY KEY REFERENCES accounts(id));
+CREATE TABLE IF NOT EXISTS proof_reviews(proof TEXT PRIMARY KEY REFERENCES proofs(id),decision TEXT NOT NULL,reason TEXT NOT NULL,reviewer TEXT NOT NULL,reviewed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS throttles(bucket TEXT PRIMARY KEY,start INTEGER NOT NULL,hits INTEGER NOT NULL);`);
 const q=s=>db.prepare(s);
 const empty=()=>({groups:[],students:[],payments:[],absences:[]});
@@ -28,8 +30,8 @@ function account(req){
 }
 function readonly(a){const now=Date.now();return a.created+7*DAY<=now&&a.until_ms<=now;}
 function projection(a){
- const p=q("SELECT plan,created,reviewed FROM proofs WHERE account=? ORDER BY created DESC LIMIT 1").get(a.id);
- return {id:a.id,firstName:a.name,email:a.email,trialEnds:a.created+7*DAY,subscriptionUntil:a.until_ms,marketingConsent:Boolean(a.marketing),...JSON.parse(a.profile),proof:p||null,rev:a.rev,data:JSON.parse(a.workspace),readOnly:readonly(a)};
+ const p=q("SELECT p.plan,p.created,p.reviewed,r.decision,r.reason FROM proofs p LEFT JOIN proof_reviews r ON r.proof=p.id WHERE p.account=? ORDER BY p.created DESC LIMIT 1").get(a.id);
+ return {id:a.id,firstName:a.name,email:a.email,trialEnds:a.created+7*DAY,subscriptionUntil:a.until_ms,marketingConsent:Boolean(a.marketing),...JSON.parse(a.profile),proof:p||null,billingOwner:isOwner(a.id),rev:a.rev,data:JSON.parse(a.workspace),readOnly:readonly(a)};
 }
 function send(res,status,out){res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(out));}
 function reject(message,status=400){throw Object.assign(Error(message),{status});}
@@ -51,13 +53,17 @@ function cleanSpace(v){
  for(const k of ["sessions","monthly"]){if(v[k]===undefined)continue;if(!v[k]||typeof v[k]!=="object"||Array.isArray(v[k])||Object.keys(v[k]).length>10000)reject("سجل غير صالح");out[k]=v[k];}
  return out;
 }
-const files={"/":"index.html","/index.html":"index.html","/css/styles.css":"css/styles.css","/js/config.js":"js/config.js","/js/books.js":"js/books.js","/js/workflows.js":"js/workflows.js","/js/app.js":"js/app.js","/js/connection.js":"js/connection.js"};
-const approve=(id)=>{
+const files={"/":"index.html","/index.html":"index.html","/css/styles.css":"css/styles.css","/js/config.js":"js/config.js","/js/books.js":"js/books.js","/js/workflows.js":"js/workflows.js","/js/daily.js":"js/daily.js","/js/app.js":"js/app.js","/js/connection.js":"js/connection.js"};
+function isOwner(id){return !!q("SELECT account FROM billing_owners WHERE account=?").get(id);}
+const review=(id,decision,reason,reviewer)=>{
  db.exec("BEGIN IMMEDIATE");
  try{
-  const p=q("SELECT * FROM proofs WHERE id=?").get(id);if(!p||p.reviewed)throw Error("Unknown or already reviewed proof");
+  const p=q("SELECT * FROM proofs WHERE id=?").get(id);if(!p||p.reviewed)reject("عملية غير موجودة أو تمت مراجعتها",409);
+  if(p.account===reviewer)reject("لا تراجع تحويل حسابك الشخصي",403);
+  if(!["approved","rejected"].includes(decision)||!reason||reason.length>250)reject("القرار وسبب المراجعة مطلوبان");
   const a=q("SELECT until_ms FROM accounts WHERE id=?").get(p.account),now=Date.now();
-  q("UPDATE accounts SET until_ms=? WHERE id=?").run(Math.max(a.until_ms,now)+(p.plan==="year"?365:30)*DAY,p.account);
+  if(decision==="approved")q("UPDATE accounts SET until_ms=? WHERE id=?").run(Math.max(a.until_ms,now)+(p.plan==="year"?365:30)*DAY,p.account);
+  q("INSERT INTO proof_reviews(proof,decision,reason,reviewer,reviewed) VALUES(?,?,?,?,?)").run(id,decision,reason,reviewer,now);
   q("UPDATE proofs SET reviewed=? WHERE id=?").run(now,id);db.exec("COMMIT");
  }catch(e){db.exec("ROLLBACK");throw e}
 };
@@ -95,6 +101,15 @@ async function handler(req,res){
   startSession(res,a.id);return send(res,200,{account:projection(a)});
  }
  let a=account(req);if(!a)reject("سجّل الدخول أولًا",401);
+ if(pathname==="/api/owner/proofs"&&method==="GET"){
+  if(process.env.FAWJNA_ENABLE_BILLING_REVIEW!=="1"||!isOwner(a.id))reject("غير مسموح",403);
+  return send(res,200,{proofs:q("SELECT p.id,a.email,p.reference,p.plan,p.created FROM proofs p JOIN accounts a ON a.id=p.account WHERE p.reviewed IS NULL AND p.account<>? ORDER BY p.created LIMIT 100").all(a.id)});
+ }
+ if(pathname==="/api/owner/review"&&method==="POST"){
+  if(process.env.FAWJNA_ENABLE_BILLING_REVIEW!=="1"||!isOwner(a.id))reject("غير مسموح",403);
+  const v=await body(req);review(String(v.id||""),v.decision,String(v.reason||"").trim(),a.id);
+  return send(res,200,{});
+ }
  if(pathname==="/api/workspace"&&method==="PUT"){
   if(readonly(a))reject("الحساب للقراءة فقط",403);
   const v=await body(req),data=cleanSpace(v.data);
@@ -121,5 +136,11 @@ async function handler(req,res){
 if(process.argv[2]==="billing-list"){
  console.log(q("SELECT p.id,a.email,p.reference,p.plan,p.created FROM proofs p JOIN accounts a ON a.id=p.account WHERE p.reviewed IS NULL ORDER BY p.created").all());db.close();
 }else if(process.argv[2]==="billing-approve"){
- approve(process.argv[3]);console.log("approved");db.close();
+ review(process.argv[3],"approved","مراجعة يدوية من المشغّل","operator-cli");console.log("approved");db.close();
+}else if(process.argv[2]==="billing-grant"||process.argv[2]==="billing-revoke"){
+ const email=String(process.argv[3]||"").trim().toLowerCase(),a=q("SELECT id FROM accounts WHERE email=?").get(email);
+ if(!a)throw Error("Account not found");
+ if(process.argv[2]==="billing-grant")q("INSERT OR IGNORE INTO billing_owners VALUES(?)").run(a.id);
+ else q("DELETE FROM billing_owners WHERE account=?").run(a.id);
+ console.log(process.argv[2]+" applied");db.close();
 }else http.createServer((req,res)=>handler(req,res).catch(e=>{if(!res.headersSent){if(!e.status)console.error(e);send(res,e.status||500,{error:e.status?e.message:"خطأ في الخادم"});}else res.destroy();})).listen(Number(process.env.PORT||origin.port||8080),process.env.FAWJNA_BIND||"127.0.0.1");

@@ -11,7 +11,7 @@ with sync_playwright() as p:
   assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
   page.screenshot(path=f'/tmp/fawjna-home-{width}.png')
   page.get_by_role('button',name='جرّب بفوج وهمي').click()
-  expect(page.get_by_role('heading',name='اليوم')).to_be_visible()
+  expect(page.get_by_role('heading',name='اليوم',exact=True)).to_be_visible()
   assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
   page.screenshot(path=f'/tmp/fawjna-today-{width}.png')
   page.get_by_role('button',name='التلاميذ',exact=True).click()
